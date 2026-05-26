@@ -350,9 +350,16 @@ export const AppRenderer = forwardRef<AppRendererHandle, AppRendererProps>((prop
           version: '1.0.0',
         };
 
-        // Use provided hostCapabilities or build from serverCapabilities
+        // Use provided hostCapabilities or build from serverCapabilities.
+        // Only advertise `openLinks` when we can actually fulfill the request:
+        // either the consumer wired up `onOpenLink`, or we're in a browser
+        // environment where `window.open` is available as a default. Advertising
+        // a capability we can't satisfy leads to guest UIs that proxy clicks
+        // through `ui/open-link` and then see them silently fail.
+        const canDefaultOpenLink =
+          typeof window !== 'undefined' && typeof window.open === 'function';
         const finalHostCapabilities: McpUiHostCapabilities = hostCapabilities ?? {
-          openLinks: {},
+          ...(onOpenLinkRef.current || canDefaultOpenLink ? { openLinks: {} } : {}),
           serverTools: serverCapabilities?.tools,
           serverResources: serverCapabilities?.resources,
         };
@@ -374,13 +381,21 @@ export const AppRenderer = forwardRef<AppRendererHandle, AppRendererProps>((prop
           }
         };
 
-        // Register open-link handler
+        // Register open-link handler. If the consumer didn't provide one, fall
+        // back to a browser-native `window.open(url, '_blank')`. Without a
+        // default, every guest UI that proxies clicks through ui/open-link
+        // (the standard SEP-1865 pattern, required for sandboxed iframes)
+        // would see its links silently fail unless the consumer remembered to
+        // wire `onOpenLink` explicitly.
         bridge.onopenlink = async (params, extra) => {
           if (onOpenLinkRef.current) {
             return onOpenLinkRef.current(params, extra);
-          } else {
-            throw new McpError(ErrorCode.MethodNotFound, 'Method not found');
           }
+          if (typeof window !== 'undefined' && typeof window.open === 'function') {
+            const opened = window.open(params.url, '_blank', 'noopener,noreferrer');
+            return { isError: !opened };
+          }
+          throw new McpError(ErrorCode.MethodNotFound, 'Method not found');
         };
 
         // Register logging handler
